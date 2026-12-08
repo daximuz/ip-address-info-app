@@ -43,7 +43,7 @@ def patch_get(monkeypatch, responses):
     calls = []
     queue = list(responses)
 
-    def fake_get(url, timeout=None):
+    def fake_get(url, headers=None, timeout=None):
         calls.append(url)
         item = queue.pop(0)
         if isinstance(item, Exception):
@@ -68,6 +68,19 @@ def test_get_json_returns_data_on_success(monkeypatch):
     calls = patch_get(monkeypatch, [FakeResponse(200, {"ip": "1.2.3.4"})])
     assert ip_info.get_json("http://x") == {"ip": "1.2.3.4"}
     assert len(calls) == 1
+
+
+def test_get_json_sends_a_user_agent_header(monkeypatch):
+    seen = {}
+
+    def fake_get(url, headers=None, timeout=None):
+        seen.update(headers or {})
+        return FakeResponse(200, {"ok": 1})
+
+    monkeypatch.setattr(ip_info.requests, "get", fake_get)
+    ip_info.get_json("http://x")
+    assert "User-Agent" in seen
+    assert "python-requests" not in seen["User-Agent"]
 
 
 def test_get_json_retries_after_server_error(monkeypatch):

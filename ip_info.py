@@ -41,6 +41,8 @@ OWN_DETAILS_URL = "https://ipapi.co/json/"
 LOOKUP_DETAILS_URL = "https://ipapi.co/{ip}/json/"
 
 TIMEOUT = 5
+# ipapi.co often rejects or rate-limits the default python-requests agent.
+HEADERS = {"User-Agent": "ip-address-info-app/1.0 (student project)"}
 MAX_RETRIES = 3
 RETRY_DELAY = 1
 RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -61,7 +63,7 @@ def get_json(url, retries=MAX_RETRIES, delay=RETRY_DELAY, sleep=time.sleep):
     """
     for attempt in range(1, retries + 1):
         try:
-            response = requests.get(url, timeout=TIMEOUT)
+            response = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
         except requests.RequestException:
             response = None
 
