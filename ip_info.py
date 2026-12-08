@@ -1,84 +1,211 @@
 """
-ip_info.py - Shows the computer's public IP information.
+IP Address Info App (Project Activity 4 version)
 
-APIs used:
-  - ipify  (api.ipify.org / api6.ipify.org): public IPv4 / IPv6 address
-  - ipapi.co: ISP, ASN, country, city, region, timezone (primary)
-  - ipwho.is: same data, used as a fallback if ipapi.co is rate-limited
-A User-Agent header is sent because ipapi.co may reject default Python requests.
-Every call has error handling so the app still runs if an API fails.
+Shows the public IPv4 and IPv6 address, ISP, ASN, country and location.
+
+New features in this version (taken from the Activity 3 backlog):
+  1. Look up ANY IPv4 or IPv6 address, not only your own.
+  2. Export the result to a JSON and/or CSV file.
+  3. Automatic retry with backoff when an API call fails.
+  4. A simple desktop window (gui.py) so no command line is needed.
+
+APIs used: ipify (own public IPv4/IPv6) and ipapi.co (details).
+
+Usage:
+  python ip_info.py                         your own public IP
+  python ip_info.py 8.8.8.8                 look up any IP address
+  python ip_info.py --json out.json         also save a JSON report
+  python ip_info.py 8.8.8.8 --csv out.csv   look up an IP and save a CSV
+  python gui.py                             open the desktop window
+
+How to continue this project:
+  - Network calls go through get_json(), so retry rules live in one place.
+  - build_report() returns a plain dict, so new output formats only need
+    a new export_*() function.
+  - lookup() is the single entry point used by both the command line
+    and the window (gui.py), so both behave the same way.
+  - Add a test for every new function in test_ip_info.py. The GitHub
+    Actions pipeline blocks merges when any test or lint check fails.
 """
+import argparse
+import csv
+import ipaddress
+import json
+import time
+
 import requests
 
-TIMEOUT = 6
-HEADERS = {"User-Agent": "ip-info-app/1.0"}
+IPV4_URL = "https://api.ipify.org?format=json"
+IPV6_URL = "https://api6.ipify.org?format=json"
+OWN_DETAILS_URL = "https://ipapi.co/json/"
+LOOKUP_DETAILS_URL = "https://ipapi.co/{ip}/json/"
+
+TIMEOUT = 5
+MAX_RETRIES = 3
+RETRY_DELAY = 1
+RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
+NOT_AVAILABLE = "Not available"
+FIELDS = [
+    "ipv4", "ipv6", "isp", "asn", "country",
+    "country_code", "city", "region", "timezone",
+]
 
 
-def get_json(url):
-    """Return parsed JSON from url, or None if the request fails."""
+def get_json(url, retries=MAX_RETRIES, delay=RETRY_DELAY, sleep=time.sleep):
+    """Fetch JSON from a URL, retrying when the call fails.
+
+    Retries on connection errors and on HTTP 429/500/502/503/504, waiting
+    delay, then 2 x delay, and so on between attempts. Returns None when
+    all attempts fail, on other HTTP errors (such as 404), or when the
+    reply is not valid JSON.
+    """
+    for attempt in range(1, retries + 1):
+        try:
+            response = requests.get(url, timeout=TIMEOUT)
+        except requests.RequestException:
+            response = None
+
+        if response is not None:
+            if response.status_code == 200:
+                try:
+                    return response.json()
+                except ValueError:
+                    return None
+            if response.status_code not in RETRY_STATUS_CODES:
+                return None
+
+        if attempt < retries:
+            sleep(delay * attempt)
+    return None
+
+
+def get_ip(url):
+    """Return the public IP from an ipify endpoint, or 'Not available'."""
+    data = get_json(url)
+    if data and "ip" in data:
+        return data["ip"]
+    return NOT_AVAILABLE
+
+
+def get_details(ip=None):
+    """Return ISP, ASN and location data from ipapi.co ({} on failure).
+
+    With ip=None the details of the caller's own public IP are returned.
+    """
+    if ip is None:
+        url = OWN_DETAILS_URL
+    else:
+        url = LOOKUP_DETAILS_URL.format(ip=ip)
+    data = get_json(url)
+    if not data or data.get("error"):
+        return {}
+    return data
+
+
+def build_report(ip=None):
+    """Collect everything into one dict (keys are listed in FIELDS).
+
+    Raises ValueError when ip is given but is not a valid IPv4/IPv6 address.
+    """
+    if ip is None:
+        ipv4 = get_ip(IPV4_URL)
+        ipv6 = get_ip(IPV6_URL)
+    else:
+        parsed = ipaddress.ip_address(ip)
+        ipv4 = str(parsed) if parsed.version == 4 else NOT_AVAILABLE
+        ipv6 = str(parsed) if parsed.version == 6 else NOT_AVAILABLE
+
+    details = get_details(ip)
+    return {
+        "ipv4": ipv4,
+        "ipv6": ipv6,
+        "isp": details.get("org", "N/A"),
+        "asn": details.get("asn", "N/A"),
+        "country": details.get("country_name", "N/A"),
+        "country_code": details.get("country_code", "N/A"),
+        "city": details.get("city", "N/A"),
+        "region": details.get("region", "N/A"),
+        "timezone": details.get("timezone", "N/A"),
+    }
+
+
+def lookup(text=""):
+    """Look up an IP for a user interface. Returns (report, error_message).
+
+    Blank text means the caller's own public IP. Exactly one of the two
+    values returned is None.
+    """
+    text = (text or "").strip()
     try:
-        r = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
-        r.raise_for_status()
-        return r.json()
-    except (requests.RequestException, ValueError):
-        return None
+        return build_report(text or None), None
+    except ValueError:
+        return None, f"'{text}' is not a valid IPv4 or IPv6 address."
 
 
-def get_geo(ip):
-    """Return a normalized dict of location/ISP info, trying ipapi.co then ipwho.is."""
-    data = get_json("https://ipapi.co/json/")
-    if data and not data.get("error"):
-        return {
-            "isp": data.get("org"),
-            "asn": data.get("asn"),
-            "country": data.get("country_name"),
-            "code": data.get("country_code"),
-            "city": data.get("city"),
-            "region": data.get("region"),
-            "timezone": data.get("timezone"),
-            "source": "ipapi.co",
-        }
-
-    # Fallback API
-    data = get_json(f"https://ipwho.is/{ip}") if ip else None
-    if data and data.get("success", False):
-        conn = data.get("connection", {})
-        return {
-            "isp": conn.get("isp"),
-            "asn": conn.get("asn"),
-            "country": data.get("country"),
-            "code": data.get("country_code"),
-            "city": data.get("city"),
-            "region": data.get("region"),
-            "timezone": data.get("timezone", {}).get("id"),
-            "source": "ipwho.is",
-        }
-    return {}
+def format_report(report):
+    """Return the report as a printable table."""
+    line = "=" * 45
+    rows = [
+        line,
+        "        PUBLIC IP INFORMATION",
+        line,
+        f"IPv4 Address : {report['ipv4']}",
+        f"IPv6 Address : {report['ipv6']}",
+        f"ISP / Org    : {report['isp']}",
+        f"ASN          : {report['asn']}",
+        f"Country      : {report['country']} ({report['country_code']})",
+        f"City, Region : {report['city']}, {report['region']}",
+        f"Timezone     : {report['timezone']}",
+        line,
+    ]
+    return "\n".join(rows)
 
 
-def main():
-    v4 = get_json("https://api.ipify.org?format=json")
-    v6 = get_json("https://api6.ipify.org?format=json")  # IPv6-only endpoint
-    ipv4 = v4["ip"] if v4 else "Not available"
-    ipv6 = v6["ip"] if v6 else "Not available (no IPv6 on this network)"
-
-    geo = get_geo(v4["ip"] if v4 else None)
-    na = "N/A"
-
-    line = "=" * 46
-    print(line)
-    print("        PUBLIC IP INFORMATION")
-    print(line)
-    print(f"IPv4 Address : {ipv4}")
-    print(f"IPv6 Address : {ipv6}")
-    print(f"ISP / Org    : {geo.get('isp') or na}")
-    print(f"ASN          : {geo.get('asn') or na}")
-    print(f"Country      : {geo.get('country') or na} ({geo.get('code') or na})")
-    print(f"City, Region : {geo.get('city') or na}, {geo.get('region') or na}")
-    print(f"Timezone     : {geo.get('timezone') or na}")
-    print(f"Data source  : {geo.get('source') or na}")
-    print(line)
+def export_json(report, path):
+    """Save the report to a JSON file."""
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(report, file, indent=2)
 
 
-if __name__ == "__main__":
-    main()
+def export_csv(report, path):
+    """Save the report to a CSV file (header row plus one data row)."""
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerow(report)
+
+
+def parse_args(argv=None):
+    """Read the command-line options."""
+    parser = argparse.ArgumentParser(
+        description="Show public IP information for you or any IP address.")
+    parser.add_argument(
+        "ip", nargs="?", default=None,
+        help="IPv4 or IPv6 address to look up (default: your own public IP)")
+    parser.add_argument("--json", metavar="FILE",
+                        help="save the result to a JSON file")
+    parser.add_argument("--csv", metavar="FILE",
+                        help="save the result to a CSV file")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    """Run the app. Returns 0 on success and 1 on invalid input."""
+    args = parse_args(argv)
+    report, error = lookup(args.ip)
+    if error:
+        print(f"Error: {error}")
+        return 1
+
+    print(format_report(report))
+    if args.json:
+        export_json(report, args.json)
+        print(f"Saved JSON report to {args.json}")
+    if args.csv:
+        export_csv(report, args.csv)
+        print(f"Saved CSV report to {args.csv}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
