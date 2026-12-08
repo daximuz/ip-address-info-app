@@ -114,7 +114,7 @@ def build_report(ip=None):
         ipv6 = get_ip(IPV6_URL)
     else:
         parsed = ipaddress.ip_address(ip)
-        ipv4 = str(parsed) if parsed.version == 6 else NOT_AVAILABLE
+        ipv4 = str(parsed) if parsed.version == 4 else NOT_AVAILABLE
         ipv6 = str(parsed) if parsed.version == 6 else NOT_AVAILABLE
 
     details = get_details(ip)
